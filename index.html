@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulação 3D - Buraco Negro</title>
+    <!-- Carregando Tailwind CSS para a interface -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Carregando Three.js para renderização 3D -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            touch-action: none; /* Evita rolagem padrão no celular ao girar a câmera */
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        /* Estilo customizado para o slider de velocidade */
+        input[type=range] {
+            -webkit-appearance: none;
+            background: rgba(255, 255, 255, 0.2);
+            height: 4px;
+            border-radius: 2px;
+            outline: none;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #ff9d3b;
+            cursor: pointer;
+            box-shadow: 0 0 8px rgba(255, 157, 59, 0.8);
+        }
+    </style>
+</head>
+<body class="relative select-none text-white">
+
+    <!-- Container onde o canvas 3D será inserido -->
+    <div id="canvas-container" class="w-full h-full"></div>
+
+    <!-- Cabeçalho flutuante -->
+    <div class="pointer-events-none absolute top-4 left-4 right-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+        <div class="bg-black/40 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2.5 shadow-lg">
+            <h1 class="text-base sm:text-lg font-semibold tracking-wide text-orange-100">Buraco Negro 3D</h1>
+            <p class="text-xs text-gray-300/80">Arraste para girar • Scroll ou pinça para zoom</p>
+        </div>
+    </div>
+
+    <!-- Painel de controles inferior -->
+    <div class="absolute bottom-5 left-1/2 -translate-x-1/2 w-[90%] max-w-md bg-black/50 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-3 shadow-2xl flex items-center justify-between gap-4">
+        <!-- Botão Play/Pause -->
+        <button id="toggle-play" class="p-2.5 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 border border-orange-400/30 text-orange-200 transition active:scale-95 flex-shrink-0" aria-label="Pausar ou Continuar">
+            <svg id="icon-pause" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/>
+            </svg>
+            <svg id="icon-play" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 hidden" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M8 5v14l11-7z"/>
+            </svg>
+        </button>
+
+        <!-- Controle de velocidade -->
+        <div class="flex flex-col flex-grow gap-1">
+            <div class="flex justify-between text-[11px] text-gray-300 font-medium">
+                <span>Velocidade de Rotação</span>
+                <span id="speed-value">1.0x</span>
+            </div>
+            <input id="speed-slider" type="range" min="0" max="3" step="0.1" value="1" class="w-full">
+        </div>
+
+        <!-- Botão Resetar Câmera -->
+        <button id="reset-camera" class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-gray-200 transition active:scale-95 flex-shrink-0">
+            Centralizar
+        </button>
+    </div>
+
+    <script>
+        // Variáveis globais da cena Three.js
+        let scene, camera, renderer;
+        let blackHoleGroup, accretionParticles, lensingParticles, stars, relativisticJets;
+        
+        // Variáveis de controle da animação
+        let isPlaying = true;
+        let speedMultiplier = 1.0;
+
+        // Variáveis para controle orbital da câmera (mouse e toque)
+        let isDragging = false;
+        let previousMousePosition = { x: 0, y: 0 };
+        let cameraAngle = { theta: 0, phi: 0.25 }; // Ângulos esféricos
+        let cameraDistance = 14;
+        const targetCameraDistance = { value: 14 };
+        let initialPinchDistance = null;
+
+        /**
+         * Inicializa a cena, câmera, renderizador e todos os elementos 3D.
+         */
+        function init() {
+            const container = document.getElementById('canvas-container');
+
+            // 1. Cena
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.012);
+
+            // 2. Câmera
+            camera = new THREE.PerspectiveCamera(
+                50,
+                window.innerWidth / window.innerHeight,
+                0.1,
+                1000
+            );
+            updateCameraPosition();
+
+            // 3. Renderizador
+            renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            container.appendChild(renderer.domElement);
+
+            // Grupo principal para inclinar levemente o buraco negro
+            blackHoleGroup = new THREE.Group();
+            blackHoleGroup.rotation.z = 0.15;
+            scene.add(blackHoleGroup);
+
+            // Criar componentes do buraco negro
+            createEventHorizon();
+            createAccretionDisk();
+            createGravitationalLensingRing();
+            createRelativisticJets();
+            createStarfield();
+
+            // Configurar eventos de janela, mouse, toque e UI
+            setupEvents();
+        }
+
+        /**
+         * Cria a esfera central totalmente negra (Horizonte de Eventos) e seu brilho sutil (Anel de Fótons).
+         */
+        function createEventHorizon() {
+            // Esfera central negra
+            const geometry = new THREE.SphereGeometry(2.0, 64, 64);
+            const material = new THREE.MeshBasicMaterial({ color: 0x000000 });
+            const sphere = new THREE.Mesh(geometry, material);
+            blackHoleGroup.add(sphere);
+
+            // Anel de fótons interno (borda branca/dourada intensa)
+            const glowGeometry = new THREE.SphereGeometry(2.09, 64, 64);
+            const glowMaterial = new THREE.ShaderMaterial({
+                uniforms: {},
+                vertexShader: `
+                    varying vec3 vNormal;
+                    void main() {
+                        vNormal = normalize(normalMatrix * normal);
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    }
+                `,
+                fragmentShader: `
+                    varying vec3 vNormal;
+                    void main() {
+                        float intensity = pow(0.68 - dot(vNormal, vec3(0.0, 0.0, 1.0)), 4.5);
+                        gl_FragColor = vec4(1.0, 0.72, 0.35, 1.0) * intensity * 2.2;
+                    }
+                `,
+                blending: THREE.AdditiveBlending,
+                side: THREE.BackSide,
+                transparent: true
+            });
+            const glowMesh = new THREE.Mesh(glowGeometry, glowMaterial);
+            blackHoleGroup.add(glowMesh);
+
+            // Halo externo difuso para maior profundidade atmosférica
+            const outerGlowGeo = new THREE.SphereGeometry(2.35, 64, 64);
+            const outerGlowMat = new THREE.ShaderMaterial({
+                uniforms: {},
+                vertexShader: `
+                    varying vec3 vNormal;
+                    void main() {
+                        vNormal = normalize(normalMatrix * normal);
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    }
+                `,
+                fragmentShader: `
+                    varying vec3 vNormal;
+                    void main() {
+                        float intensity = pow(0.55 - dot(vNormal, vec3(0.0, 0.0, 1.0)), 3.0);
+                        gl_FragColor = vec4(1.0, 0.4, 0.1, 1.0) * intensity * 0.9;
+                    }
+                `,
+                blending: THREE.AdditiveBlending,
+                side: THREE.BackSide,
+                transparent: true
+            });
+            const outerGlowMesh = new THREE.Mesh(outerGlowGeo, outerGlowMat);
+            blackHoleGroup.add(outerGlowMesh);
+        }
+
+        /**
+         * Cria uma textura circular suave em Canvas para as partículas.
+         */
+        function createSoftParticleTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const gradient = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255, 255, 255, 1)');
+            gradient.addColorStop(0.3, 'rgba(255, 255, 255, 0.6)');
+            gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, 32, 32);
+            return new THREE.CanvasTexture(canvas);
+        }
+
+        /**
+         * Cria o disco de acreção com milhares de partículas em espiral e cores quentes.
+         */
+        function createAccretionDisk() {
+            const particleCount = 26000;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const colors = new Float32Array(particleCount * 3);
+
+            const colorInner = new THREE.Color(0xffffff); // Branco incandescente
+            const colorHot = new THREE.Color(0xffd27d);   // Dourado quente
+            const colorMid = new THREE.Color(0xff7722);   // Laranja vibrante
+            const colorOuter = new THREE.Color(0x661100); // Vermelho escuro nas bordas
+
+            const arms = 5; // Braços espirais para dar textura de gás em rotação
+
+            for (let i = 0; i < particleCount; i++) {
+                const i3 = i * 3;
+                // Distribuição mais densa perto do centro
+                const t = Math.pow(Math.random(), 1.5);
+                const radius = 2.25 + t * 6.5;
+
+                // Combinação de braços espirais com dispersão orgânica
+                const armAngle = ((i % arms) / arms) * Math.PI * 2;
+                const swirl = radius * 1.15;
+                const randomScatter = (Math.random() - 0.5) * (0.6 + t * 2.2);
+                const angle = armAngle + swirl + randomScatter;
+
+                // Espessura do disco (mais fino perto do buraco negro, levemente ondulado fora)
+                const wave = Math.sin(angle * 3.0 + radius) * 0.08 * t;
+                const thickness = (Math.random() - 0.5) * (0.1 + t * 0.45) + wave;
+
+                positions[i3] = Math.cos(angle) * radius;
+                positions[i3 + 1] = thickness;
+                positions[i3 + 2] = Math.sin(angle) * radius;
+
+                // Gradiente de cores mais rico
+                const mixedColor = new THREE.Color();
+                if (t < 0.15) {
+                    mixedColor.lerpColors(colorInner, colorHot, t / 0.15);
+                } else if (t < 0.45) {
+                    mixedColor.lerpColors(colorHot, colorMid, (t - 0.15) / 0.30);
+                } else {
+                    mixedColor.lerpColors(colorMid, colorOuter, (t - 0.45) / 0.55);
+                }
+
+                // Variação de brilho para realismo
+                const brightness = 0.65 + Math.random() * 0.7;
+                colors[i3] = mixedColor.r * brightness;
+                colors[i3 + 1] = mixedColor.g * brightness;
+                colors[i3 + 2] = mixedColor.b * brightness;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.13,
+                map: createSoftParticleTexture(),
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.88,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            accretionParticles = new THREE.Points(geometry, material);
+            blackHoleGroup.add(accretionParticles);
+        }
+
+        /**
+         * Cria o efeito visual de lente gravitacional (o anel vertical de luz distorcida atrás do buraco negro).
+         */
+        function createGravitationalLensingRing() {
+            const particleCount = 8000;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(particleCount * 3);
+            const colors = new Float32Array(particleCount * 3);
+
+            const colorInner = new THREE.Color(0xfff0cc);
+            const colorMid = new THREE.Color(0xff9933);
+            const colorOuter = new THREE.Color(0xaa3300);
+
+            for (let i = 0; i < particleCount; i++) {
+                const i3 = i * 3;
+                const t = Math.pow(Math.random(), 2.2);
+                const radius = 2.12 + t * 1.9;
+                const angle = Math.random() * Math.PI * 2;
+                const depthSpread = (Math.random() - 0.5) * 0.3;
+
+                positions[i3] = Math.cos(angle) * radius;
+                positions[i3 + 1] = Math.sin(angle) * radius;
+                positions[i3 + 2] = depthSpread;
+
+                const mixedColor = new THREE.Color();
+                if (t < 0.3) {
+                    mixedColor.lerpColors(colorInner, colorMid, t / 0.3);
+                } else {
+                    mixedColor.lerpColors(colorMid, colorOuter, (t - 0.3) / 0.7);
+                }
+
+                colors[i3] = mixedColor.r;
+                colors[i3 + 1] = mixedColor.g;
+                colors[i3 + 2] = mixedColor.b;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.11,
+                map: createSoftParticleTexture(),
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.65,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            lensingParticles = new THREE.Points(geometry, material);
+            // Adicionamos diretamente à cena fora da rotação do disco para manter o efeito óptico sempre voltado para a câmera
+            scene.add(lensingParticles);
+        }
+
+        /**
+         * Cria jatos relativísticos (feixes de plasma azulados) saindo dos polos do buraco negro.
+         */
+        function createRelativisticJets() {
+            const jetParticleCount = 3000;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(jetParticleCount * 3);
+            const colors = new Float32Array(jetParticleCount * 3);
+
+            const colorCore = new THREE.Color(0xdcf0ff); // Branco azulado perto do polo
+            const colorTail = new THREE.Color(0x2a66ff); // Azul elétrico nas pontas
+
+            for (let i = 0; i < jetParticleCount; i++) {
+                const i3 = i * 3;
+                const direction = i % 2 === 0 ? 1 : -1; // Polo superior ou inferior
+                const dist = Math.pow(Math.random(), 1.3);
+                const y = direction * (2.05 + dist * 9.5);
+                
+                // O feixe se abre suavemente à medida que se afasta
+                const spread = (0.08 + dist * 0.65) * Math.random();
+                const angle = Math.random() * Math.PI * 2;
+
+                positions[i3] = Math.cos(angle) * spread;
+                positions[i3 + 1] = y;
+                positions[i3 + 2] = Math.sin(angle) * spread;
+
+                const mixedColor = new THREE.Color().lerpColors(colorCore, colorTail, dist);
+                const fade = 1.0 - dist * 0.7;
+                colors[i3] = mixedColor.r * fade;
+                colors[i3 + 1] = mixedColor.g * fade;
+                colors[i3 + 2] = mixedColor.b * fade;
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.16,
+                map: createSoftParticleTexture(),
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.5,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false
+            });
+
+            relativisticJets = new THREE.Points(geometry, material);
+            blackHoleGroup.add(relativisticJets);
+        }
+
+        /**
+         * Cria um fundo estrelado ao redor de toda a cena.
+         */
+        function createStarfield() {
+            const starCount = 2500;
+            const geometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(starCount * 3);
+            const colors = new Float32Array(starCount * 3);
+
+            for (let i = 0; i < starCount; i++) {
+                const i3 = i * 3;
+                const radius = 40 + Math.random() * 80;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(2 * Math.random() - 1);
+
+                positions[i3] = radius * Math.sin(phi) * Math.cos(theta);
+                positions[i3 + 1] = radius * Math.sin(phi) * Math.sin(theta);
+                positions[i3 + 2] = radius * Math.cos(phi);
+
+                // Estrelas em tons sutis de branco, azulado e amarelado
+                const tint = Math.random();
+                if (tint < 0.7) {
+                    colors[i3] = 0.9; colors[i3 + 1] = 0.9; colors[i3 + 2] = 0.95;
+                } else if (tint < 0.85) {
+                    colors[i3] = 0.7; colors[i3 + 1] = 0.85; colors[i3 + 2] = 1.0;
+                } else {
+                    colors[i3] = 1.0; colors[i3 + 1] = 0.88; colors[i3 + 2] = 0.7;
+                }
+            }
+
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            const material = new THREE.PointsMaterial({
+                size: 0.22,
+                map: createSoftParticleTexture(),
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.8
+            });
+
+            stars = new THREE.Points(geometry, material);
+            scene.add(stars);
+        }
+
+        /**
+         * Atualiza a posição da câmera com base nos ângulos orbitais (theta, phi) e distância.
+         */
+        function updateCameraPosition() {
+            // Limita a inclinação vertical (phi) para evitar inversão da câmera
+            cameraAngle.phi = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, cameraAngle.phi));
+
+            camera.position.x = cameraDistance * Math.sin(cameraAngle.theta) * Math.cos(cameraAngle.phi);
+            camera.position.y = cameraDistance * Math.sin(cameraAngle.phi);
+            camera.position.z = cameraDistance * Math.cos(cameraAngle.theta) * Math.cos(cameraAngle.phi);
+            camera.lookAt(0, 0, 0);
+        }
+
+        /**
+         * Configura os eventos de redimensionamento, mouse, toque e botões da interface.
+         */
+        function setupEvents() {
+            // Redimensionamento da tela
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            const dom = renderer.domElement;
+
+            // Mouse: iniciar arrasto
+            dom.addEventListener('mousedown', (e) => {
+                isDragging = true;
+                previousMousePosition = { x: e.clientX, y: e.clientY };
+            });
+
+            // Mouse: mover câmera
+            window.addEventListener('mousemove', (e) => {
+                if (!isDragging) return;
+                const deltaX = e.clientX - previousMousePosition.x;
+                const deltaY = e.clientY - previousMousePosition.y;
+
+                cameraAngle.theta -= deltaX * 0.007;
+                cameraAngle.phi += deltaY * 0.007;
+
+                previousMousePosition = { x: e.clientX, y: e.clientY };
+                updateCameraPosition();
+            });
+
+            window.addEventListener('mouseup', () => isDragging = false);
+
+            // Mouse: Zoom com roda do mouse
+            dom.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                targetCameraDistance.value += e.deltaY * 0.01;
+                targetCameraDistance.value = Math.max(5, Math.min(35, targetCameraDistance.value));
+            }, { passive: false });
+
+            // Toque (Celular/Tablet): girar e pinça para zoom
+            dom.addEventListener('touchstart', (e) => {
+                if (e.touches.length === 1) {
+                    isDragging = true;
+                    previousMousePosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                } else if (e.touches.length === 2) {
+                    isDragging = false;
+                    initialPinchDistance = Math.hypot(
+                        e.touches[0].clientX - e.touches[1].clientX,
+                        e.touches[0].clientY - e.touches[1].clientY
+                    );
+                }
+            }, { passive: true });
+
+            dom.addEventListener('touchmove', (e) => {
+                if (e.touches.length === 1 && isDragging) {
+                    const deltaX = e.touches[0].clientX - previousMousePosition.x;
+                    const deltaY = e.touches[0].clientY - previousMousePosition.y;
+
+                    cameraAngle.theta -= deltaX * 0.008;
+                    cameraAngle.phi += deltaY * 0.008;
+
+                    previousMousePosition = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+                    updateCameraPosition();
+                } else if (e.touches.length === 2 && initialPinchDistance !== null) {
+                    const currentDistance = Math.hypot(
+                        e.touches[0].clientX - e.touches[1].clientX,
+                        e.touches[0].clientY - e.touches[1].clientY
+                    );
+                    const delta = initialPinchDistance - currentDistance;
+                    targetCameraDistance.value += delta * 0.04;
+                    targetCameraDistance.value = Math.max(5, Math.min(35, targetCameraDistance.value));
+                    initialPinchDistance = currentDistance;
+                }
+            }, { passive: true });
+
+            dom.addEventListener('touchend', () => {
+                isDragging = false;
+                initialPinchDistance = null;
+            });
+
+            // Botão Play / Pause
+            const togglePlayBtn = document.getElementById('toggle-play');
+            const iconPause = document.getElementById('icon-pause');
+            const iconPlay = document.getElementById('icon-play');
+            togglePlayBtn.addEventListener('click', () => {
+                isPlaying = !isPlaying;
+                iconPause.classList.toggle('hidden', !isPlaying);
+                iconPlay.classList.toggle('hidden', isPlaying);
+            });
+
+            // Slider de Velocidade
+            const speedSlider = document.getElementById('speed-slider');
+            const speedValue = document.getElementById('speed-value');
+            speedSlider.addEventListener('input', (e) => {
+                speedMultiplier = parseFloat(e.target.value);
+                speedValue.textContent = speedMultiplier.toFixed(1) + 'x';
+            });
+
+            // Botão Centralizar Câmera
+            document.getElementById('reset-camera').addEventListener('click', () => {
+                cameraAngle.theta = 0;
+                cameraAngle.phi = 0.25;
+                targetCameraDistance.value = 14;
+                updateCameraPosition();
+            });
+        }
+
+        /**
+         * Loop principal de animação.
+         */
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // Suavização do zoom
+            cameraDistance += (targetCameraDistance.value - cameraDistance) * 0.1;
+            updateCameraPosition();
+
+            // Mantém o anel de lente gravitacional sempre voltado para a câmera
+            if (lensingParticles) {
+                lensingParticles.quaternion.copy(camera.quaternion);
+            }
+
+            if (isPlaying) {
+                const deltaSpeed = 0.008 * speedMultiplier;
+                // Rotação do disco de acreção
+                if (accretionParticles) {
+                    accretionParticles.rotation.y -= deltaSpeed;
+                }
+                // Rotação dos jatos relativísticos
+                if (relativisticJets) {
+                    relativisticJets.rotation.y += deltaSpeed * 1.5;
+                }
+                // Rotação sutil das estrelas ao fundo
+                if (stars) {
+                    stars.rotation.y += deltaSpeed * 0.03;
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Inicia tudo quando a janela terminar de carregar
+        window.onload = function () {
+            init();
+            animate();
+        };
+    </script>
+</body>
+</html>
